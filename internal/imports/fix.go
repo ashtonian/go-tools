@@ -707,6 +707,11 @@ func computeFixesWithSource(ctx context.Context, fset *token.FileSet, f *ast.Fil
 		return fixes, nil
 	}
 
+	if src, ok := source.(*ProcessEnvSource); ok && src.env.Discovery != nil {
+		src.env.Discovery.mu.Lock()
+		defer src.env.Discovery.mu.Unlock()
+	}
+
 	// The file and its siblings resolve many imports without consulting the toolchain.
 	goroot, err := getGOROOT()
 	if err != nil {
@@ -745,19 +750,10 @@ func computeFixesWithSource(ctx context.Context, fset *token.FileSet, f *ast.Fil
 	}
 
 	if ix != nil {
-		src, ok := p.source.(*ProcessEnvSource)
-		if ok {
-			// For safety, clone the env so that we don't modify the caller's env.
-			env := *src.env
-			env.Env = maps.Clone(src.env.Env)
-			src.env = &env
-			// avoid looking in the module cache, as we have the index instead:
-			// This makes a later call to newModuleresolver (from
-			// LoadPackageNames) produce a resolver that will not look
-			// in the module cache
-			src.env.Env["GOMODCACHE"] = ""
-		}
+		src := p.source.(*ProcessEnvSource)
+		src.env = src.env.withoutModuleCache()
 	}
+
 	if fixes, done := p.load(ctx); done {
 		return fixes, nil
 	}
@@ -1013,6 +1009,13 @@ var requiredGoEnvVars = []string{
 	"GOWORK",
 }
 
+// DiscoveryCache serializes resolver use after the file and sibling passes.
+// The indexed resolver skips GOMODCACHE because the index supplies those candidates.
+type DiscoveryCache struct {
+	mu      sync.Mutex
+	indexed *ProcessEnv
+}
+
 // ProcessEnv contains environment variables and settings that affect the use of
 // the go command, the go/build package, etc.
 //
@@ -1031,6 +1034,7 @@ var requiredGoEnvVars = []string{
 // these are misused. Also, we'd delegate the caller the decision of how to
 // handle a broken environment.
 type ProcessEnv struct {
+	Discovery   *DiscoveryCache // optional, shared by one batch of files
 	GocmdRunner *gocommand.Runner
 
 	BuildFlags []string
@@ -1063,6 +1067,20 @@ type ProcessEnv struct {
 	// above: for now, we can't be sure that the ProcessEnv is fully initialized.
 	resolver    Resolver
 	resolverErr error
+}
+
+func (e *ProcessEnv) withoutModuleCache() *ProcessEnv {
+	if e.Discovery != nil && e.Discovery.indexed != nil {
+		return e.Discovery.indexed
+	}
+	env := *e
+	env.Env = maps.Clone(e.Env)
+	env.Env["GOMODCACHE"] = ""
+	env.resolver, env.resolverErr = nil, nil
+	if e.Discovery != nil {
+		e.Discovery.indexed = &env
+	}
+	return &env
 }
 
 func (e *ProcessEnv) goEnv() (map[string]string, error) {

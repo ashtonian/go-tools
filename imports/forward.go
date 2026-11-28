@@ -42,6 +42,38 @@ var LocalPrefix string
 // so it is important that filename be accurate.
 // To process data “as if” it were in filename, pass the data as a non-nil src.
 func Process(filename string, src []byte, opt *Options) ([]byte, error) {
+	return process(filename, src, opt, newEnv(), LocalPrefix)
+}
+
+// Session shares import discovery across a batch with a stable working directory,
+// Go environment, module graph, and set of packages. Create a new session when
+// those inputs change. Its methods may be called concurrently.
+type Session struct {
+	env         *intimp.ProcessEnv
+	localPrefix string
+}
+
+// NewSession creates a batch using the given comma-separated local import prefixes.
+func NewSession(localPrefix string) *Session {
+	env := newEnv()
+	env.Discovery = new(intimp.DiscoveryCache)
+	return &Session{env: env, localPrefix: localPrefix}
+}
+
+// Process formats a file with the same options and defaults as [Process].
+func (s *Session) Process(filename string, src []byte, opt *Options) ([]byte, error) {
+	return process(filename, src, opt, s.env, s.localPrefix)
+}
+
+func newEnv() *intimp.ProcessEnv {
+	env := &intimp.ProcessEnv{GocmdRunner: &gocommand.Runner{}}
+	if Debug {
+		env.Logf = log.Printf
+	}
+	return env
+}
+
+func process(filename string, src []byte, opt *Options, env *intimp.ProcessEnv, localPrefix string) ([]byte, error) {
 	var err error
 	if src == nil {
 		src, err = os.ReadFile(filename)
@@ -53,19 +85,14 @@ func Process(filename string, src []byte, opt *Options) ([]byte, error) {
 		opt = &Options{Comments: true, TabIndent: true, TabWidth: 8}
 	}
 	intopt := &intimp.Options{
-		Env: &intimp.ProcessEnv{
-			GocmdRunner: &gocommand.Runner{},
-		},
-		LocalPrefix: LocalPrefix,
+		Env:         env,
+		LocalPrefix: localPrefix,
 		AllErrors:   opt.AllErrors,
 		Comments:    opt.Comments,
 		FormatOnly:  opt.FormatOnly,
 		Fragment:    opt.Fragment,
 		TabIndent:   opt.TabIndent,
 		TabWidth:    opt.TabWidth,
-	}
-	if Debug {
-		intopt.Env.Logf = log.Printf
 	}
 	return intimp.Process(filename, src, intopt)
 }
