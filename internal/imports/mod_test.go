@@ -1012,7 +1012,7 @@ func setup(t *testing.T, extraEnv map[string]string, main, wd string) *modTest {
 	env := &ProcessEnv{
 		Env: map[string]string{
 			"GOPATH":      filepath.Join(dir, "gopath"),
-			"GOMODCACHE":  "",
+			"GOMODCACHE":  filepath.Join(dir, "gopath", "pkg", "mod"),
 			"GO111MODULE": "auto",
 			"GOSUMDB":     "off",
 			"GOPROXY":     proxydir.ToURL(proxyDir),
@@ -1163,7 +1163,14 @@ func removeDir(dir string) {
 
 // Tests that findModFile can find the mod files from a path in the module cache.
 func TestFindModFileModCache(t *testing.T) {
-	mt := setup(t, nil, `
+	dir := t.TempDir()
+	goenv := filepath.Join(dir, "goenv")
+	userCache := filepath.Join(dir, "user-cache")
+	t.Cleanup(func() { removeDir(userCache) })
+	if err := os.WriteFile(goenv, []byte("GOMODCACHE="+userCache+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mt := setup(t, map[string]string{"GOENV": goenv}, `
 -- go.mod --
 module x
 
