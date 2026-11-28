@@ -580,15 +580,15 @@ func getFixes(ctx context.Context, fset *token.FileSet, f *ast.File, filename st
 	if err != nil {
 		return nil, err
 	}
-	goEnv, err := env.goEnv()
-	if err != nil {
-		return nil, err
+	getGOROOT := func() (string, error) {
+		goEnv, err := env.goEnv()
+		return goEnv["GOROOT"], err
 	}
-	return getFixesWithSource(ctx, fset, f, filename, goEnv["GOROOT"], env.logf, source)
+	return getFixesWithSource(ctx, fset, f, filename, getGOROOT, env.logf, source)
 }
 
-func getFixesWithSource(ctx context.Context, fset *token.FileSet, f *ast.File, filename string, goroot string, logf func(string, ...any), source Source) ([]*ImportFix, error) {
-	fixes, err := computeFixesWithSource(ctx, fset, f, filename, goroot, logf, source)
+func getFixesWithSource(ctx context.Context, fset *token.FileSet, f *ast.File, filename string, getGOROOT func() (string, error), logf func(string, ...any), source Source) ([]*ImportFix, error) {
+	fixes, err := computeFixesWithSource(ctx, fset, f, filename, getGOROOT, logf, source)
 	if err != nil {
 		return nil, err
 	}
@@ -668,7 +668,7 @@ func importsEmbed(f *ast.File) bool {
 	return false
 }
 
-func computeFixesWithSource(ctx context.Context, fset *token.FileSet, f *ast.File, filename string, goroot string, logf func(string, ...any), source Source) ([]*ImportFix, error) {
+func computeFixesWithSource(ctx context.Context, fset *token.FileSet, f *ast.File, filename string, getGOROOT func() (string, error), logf func(string, ...any), source Source) ([]*ImportFix, error) {
 	// This logic is defensively duplicated from getFixes.
 	abs, err := filepath.Abs(filename)
 	if err != nil {
@@ -689,7 +689,6 @@ func computeFixesWithSource(ctx context.Context, fset *token.FileSet, f *ast.Fil
 		f:      f,
 		srcDir: srcDir,
 		logf:   logf,
-		goroot: goroot,
 		source: source,
 	}
 	if fixes, done := p.load(ctx); done {
@@ -707,6 +706,13 @@ func computeFixesWithSource(ctx context.Context, fset *token.FileSet, f *ast.Fil
 	if fixes, done := p.load(ctx); done {
 		return fixes, nil
 	}
+
+	// The file and its siblings resolve many imports without consulting the toolchain.
+	goroot, err := getGOROOT()
+	if err != nil {
+		return nil, err
+	}
+	p.goroot = goroot
 
 	// Now we can try adding imports from the stdlib.
 	p.assumeSiblingImportsValid()
