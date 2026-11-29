@@ -42,7 +42,9 @@ var LocalPrefix string
 // so it is important that filename be accurate.
 // To process data “as if” it were in filename, pass the data as a non-nil src.
 func Process(filename string, src []byte, opt *Options) ([]byte, error) {
-	return process(filename, src, opt, newEnv(), LocalPrefix)
+	env := newEnv()
+	formatted, err := process(filename, src, opt, env, LocalPrefix)
+	return formatted, err
 }
 
 // Session shares import discovery across a batch with a stable working directory,
@@ -57,12 +59,14 @@ type Session struct {
 func NewSession(localPrefix string) *Session {
 	env := newEnv()
 	env.Discovery = new(intimp.DiscoveryCache)
-	return &Session{env: env, localPrefix: localPrefix}
+	session := &Session{env: env, localPrefix: localPrefix}
+	return session
 }
 
 // Process formats a file with the same options and defaults as [Process].
 func (s *Session) Process(filename string, src []byte, opt *Options) ([]byte, error) {
-	return process(filename, src, opt, s.env, s.localPrefix)
+	formatted, err := process(filename, src, opt, s.env, s.localPrefix)
+	return formatted, err
 }
 
 func newEnv() *intimp.ProcessEnv {

@@ -1077,10 +1077,11 @@ func (e *ProcessEnv) withoutModuleCache() *ProcessEnv {
 		return e.Discovery.indexed
 	}
 	env := *e
-	env.Env = maps.Clone(e.Env)
+	env.Env = make(map[string]string, len(e.Env)+1)
+	maps.Copy(env.Env, e.Env)
 	env.Env["GOMODCACHE"] = ""
-	env.resolver, env.resolverErr = nil, nil
 	if e.Discovery != nil {
+		env.resolver, env.resolverErr = nil, nil
 		e.Discovery.indexed = &env
 	}
 	return &env
