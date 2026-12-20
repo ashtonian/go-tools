@@ -1838,6 +1838,39 @@ func main() {
 	})
 }
 
+func TestNonExistingDir(t *testing.T) {
+	t.Parallel()
+	const mod = `
+-- go.work --
+go 1.24
+
+use (
+	.
+	./nonexistent
+)
+-- go.mod --
+module mod.com
+-- main.go --
+package main
+`
+	WithOptions(
+		Settings{
+			"subdirWatchPatterns": "on",
+		},
+	).Run(t, mod, func(t *testing.T, env *Env) {
+		env.OnceMet(
+			InitialWorkspaceLoad,
+			Diagnostics(ForFile("go.work"), WithMessage("directory ./nonexistent does not contain a module")),
+		)
+		// Gopls should read the non-existing file nonexistent/go.mod
+		// without registering a directory watch for it.
+		env.OpenFile("main.go")
+		env.AfterChange(
+			NoFileWatchMatching("/nonexistent$"),
+		)
+	})
+}
+
 // Confirms that circular imports are tested and reported.
 func TestCircularImports(t *testing.T) {
 	t.Parallel()
@@ -2499,5 +2532,69 @@ func _() {}
 			t.Fatal(err)
 		}
 		env.Await(NoErrorLogs())
+	})
+}
+
+func TestDiagnosticsDelayOnOpen(t *testing.T) {
+	const files = `
+-- go.mod --
+module mod.com
+
+go 1.21
+-- a.go --
+package a
+
+import "fmt"
+
+func f() {
+	fmt.Printf("%d", "wrong")
+}
+`
+	// Use a very large diagnosticsDelay to verify that opening a file caps the
+	// delay before running Phase 2 analysis diagnostics (such as printf).
+	WithOptions(
+		Settings{
+			"diagnosticsDelay": "1h",
+		},
+	).Run(t, files, func(t *testing.T, env *Env) {
+		env.OpenFile("a.go")
+		env.AfterChange(
+			Diagnostics(env.AtRegexp("a.go", "%d"), WithMessage("format %d")),
+		)
+	})
+}
+
+// Test for go.dev/issue/82961: "declared and not used" was reported twice
+// when the file is also compiled into the test variant of the package,
+// because the type-error analyzer's diagnostic was merged into only
+// one of the two (otherwise identical) type checker diagnostics.
+func TestIssue82961(t *testing.T) {
+	const files = `
+-- go.mod --
+module example.com/dup
+
+go 1.22
+-- a.go --
+package main
+
+func f1() (int, error) {
+	return 0, nil
+}
+func f() {
+	x, err := f1()
+}
+-- a_test.go --
+package main
+`
+	Run(t, files, func(t *testing.T, env *Env) {
+		env.OpenFile("a.go")
+		var d protocol.PublishDiagnosticsParams
+		env.AfterChange(ReadDiagnostics("a.go", &d))
+		if len(d.Diagnostics) != 2 {
+			for _, diag := range d.Diagnostics {
+				t.Logf("%v: %q tags=%v", diag.Range, diag.Message, diag.Tags)
+			}
+			t.Errorf("got %d diagnostics, want 2", len(d.Diagnostics))
+		}
 	})
 }
