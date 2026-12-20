@@ -21,6 +21,7 @@ import (
 	"golang.org/x/tools/gopls/internal/cache/metadata"
 	"golang.org/x/tools/gopls/internal/file"
 	"golang.org/x/tools/gopls/internal/golang"
+	"golang.org/x/tools/gopls/internal/govet"
 	"golang.org/x/tools/gopls/internal/label"
 	"golang.org/x/tools/gopls/internal/mod"
 	"golang.org/x/tools/gopls/internal/protocol"
@@ -154,7 +155,8 @@ func (s *server) diagnoseChangedViews(ctx context.Context, modID uint64, lastCha
 		go func(snapshot *cache.Snapshot, uris []protocol.DocumentURI) {
 			defer release()
 			defer wg.Done()
-			s.diagnoseSnapshot(ctx, snapshot, uris, snapshot.Options().DiagnosticsDelay)
+			delay := diagnosticsDelay(snapshot.Options().DiagnosticsDelay, cause)
+			s.diagnoseSnapshot(ctx, snapshot, uris, delay)
 			s.modificationMu.Lock()
 
 			// Only remove v from s.viewsToDiagnose if neither the
@@ -189,6 +191,20 @@ func (s *server) diagnoseChangedViews(ctx context.Context, modID uint64, lastCha
 			event.Error(ctx, "warning: while diagnosing orphaned files", err)
 		}
 	}
+}
+
+// maxDidOpenDiagnosticsDelay bounds the debounce delay before running full
+// diagnostics after a didOpen notification. Unlike typing (FromDidChange),
+// opening a file does not benefit from a long typing debounce, while a small
+// cap still lets subsequent didOpen notifications cancel the pending Phase 2
+// pass (via needsDiagnosis) when an editor restores multiple tabs at startup.
+const maxDidOpenDiagnosticsDelay = 30 * time.Millisecond
+
+func diagnosticsDelay(configured time.Duration, cause ModificationSource) time.Duration {
+	if cause == FromDidOpen {
+		return min(configured, maxDidOpenDiagnosticsDelay)
+	}
+	return configured
 }
 
 // diagnoseSnapshot computes and publishes diagnostics for the given snapshot.
@@ -417,6 +433,13 @@ func (s *server) diagnose(ctx context.Context, snapshot *cache.Snapshot) (diagMa
 	// NOTE(rfindley): typeCheckSource is not accurate here.
 	// (but this will be gone soon anyway).
 	store("diagnosing templates", tmplReports, nil)
+
+	// Diagnose go.vet files.
+	vetReports, vetErr := govet.Diagnostics(ctx, snapshot, workspacePkgs)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	store("diagnosing go.vet files", vetReports, vetErr)
 
 	// If there are no workspace packages, there is nothing to diagnose and
 	// there are no orphaned files.
